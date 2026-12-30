@@ -1,21 +1,26 @@
 import csv
 import io
 import json
-from collections import OrderedDict
+import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock
-from time import monotonic
 from uuid import uuid4
 
 from flask import (
     Flask, abort, redirect, render_template, request, send_file, url_for,
 )
+from werkzeug.exceptions import HTTPException
 
 from orchestrator import AuditOrchestrator
 
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+
+INSTANCE_DIR = Path(app.instance_path)
+INSTANCE_DIR.mkdir(parents=True, exist_ok=True)
+DATABASE = INSTANCE_DIR / "fairlens.sqlite3"
+
 orchestrator = AuditOrchestrator()
 
 AGENTS = {
@@ -27,6 +32,25 @@ AGENTS = {
     "report": "Report",
 }
 
+TITLES = {
+    "data": "Understand your dataset",
+    "model": "Evaluate model performance",
+    "fairness": "Compare group outcomes",
+    "explanation": "Make sense of the gaps",
+    "recommendation": "Decide what to investigate",
+    "report": "Review and export",
+}
+
+FIELDS = [
+    ("target", "Ground-truth column", True),
+    ("positive", "Positive label", True),
+    ("protected", "Protected columns, comma-separated", True),
+    ("reference", "Reference values, in the same order", True),
+    ("prediction", "Prediction column", False),
+    ("score", "Positive-class score column", False),
+    ("exclude", "Extra baseline exclusions, comma-separated", False),
+]
+
 DEFAULTS = {
     "target": "actual",
     "positive": "1",
@@ -34,80 +58,117 @@ DEFAULTS = {
     "reference": "Man,Urban",
     "prediction": "prediction",
     "score": "score",
-    "model": "logistic",
     "exclude": "prediction,score",
-    "review_status": "Pending",
-    "review_notes": "",
+    "model": "logistic",
 }
 
-CACHE = OrderedDict()
-CACHE_LOCK = Lock()
-CACHE_LIMIT = 12
-CACHE_SECONDS = 30 * 60
+REVIEW_STATUSES = ("Pending", "Reviewed", "Needs investigation")
 
 
-def purge_expired(now):
-    expired = [
-        audit_id for audit_id, (expires_at, _) in CACHE.items()
-        if expires_at <= now
-    ]
-    for audit_id in expired:
-        del CACHE[audit_id]
+@contextmanager
+def database():
+    connection = sqlite3.connect(DATABASE, timeout=5)
+    connection.row_factory = sqlite3.Row
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
-def save_audit(result):
+with database() as connection:
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS audits (
+            id TEXT PRIMARY KEY,
+            result_json TEXT NOT NULL,
+            review_status TEXT NOT NULL DEFAULT 'Pending',
+            review_notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+
+def create_audit(result):
     audit_id = uuid4().hex
-    with CACHE_LOCK:
-        now = monotonic()
-        purge_expired(now)
-        CACHE[audit_id] = (now + CACHE_SECONDS, result)
-        while len(CACHE) > CACHE_LIMIT:
-            CACHE.popitem(last=False)
+    payload = json.dumps(result, ensure_ascii=False, allow_nan=False)
+    with database() as connection:
+        connection.execute(
+            "INSERT INTO audits (id, result_json) VALUES (?, ?)",
+            (audit_id, payload),
+        )
     return audit_id
 
 
-def load_audit(audit_id):
-    with CACHE_LOCK:
-        purge_expired(monotonic())
-        entry = CACHE.get(audit_id)
-    return entry[1] if entry else None
+def get_audit(audit_id):
+    with database() as connection:
+        row = connection.execute(
+            """SELECT result_json, review_status, review_notes, created_at
+               FROM audits WHERE id = ?""",
+            (audit_id,),
+        ).fetchone()
+
+    if row is None:
+        abort(404, description="That audit was not found. Open a saved audit or start a new one.")
+
+    result = json.loads(row["result_json"])
+    result["review"] = {
+        "status": row["review_status"],
+        "notes": row["review_notes"],
+    }
+    result["created_at"] = row["created_at"]
+    return result
+
+
+def recent_audits():
+    with database() as connection:
+        rows = connection.execute(
+            """SELECT id, created_at, review_status
+               FROM audits ORDER BY rowid DESC LIMIT 8"""
+        ).fetchall()
+    return rows
+
+
+def render_home(form=None, error=None):
+    return render_template(
+        "index.html",
+        agents=AGENTS,
+        fields=FIELDS,
+        form=DEFAULTS if form is None else form,
+        recent=recent_audits(),
+        error=error,
+        direction="forward",
+    )
+
+
+def render_agent(audit_id, agent, audit, error=None, saved=False):
+    keys = list(AGENTS)
+    index = keys.index(agent)
+    direction = request.args.get("direction", "forward")
+    return render_template(
+        "index.html",
+        agents=AGENTS,
+        titles=TITLES,
+        audit=audit,
+        audit_id=audit_id,
+        agent=agent,
+        position=index + 1,
+        previous_agent=keys[index - 1] if index > 0 else None,
+        next_agent=keys[index + 1] if index + 1 < len(keys) else None,
+        direction="back" if direction == "back" else "forward",
+        review_statuses=REVIEW_STATUSES,
+        error=error,
+        saved=saved,
+    )
 
 
 @app.template_filter("num")
-def number_filter(value):
+def format_number(value):
     return "N/A" if value is None else f"{value:.3f}"
 
 
-def home(form=None, error=None):
-    return render_template(
-        "index.html",
-        agents=AGENTS.values(),
-        form=DEFAULTS if form is None else form,
-        result=None,
-        error=error,
-    )
-
-
-def show_agent(audit_id, agent, audit, error=None, review=None):
-    keys = list(AGENTS)
-    position = keys.index(agent)
-    return render_template(
-        "agent.html",
-        audit_id=audit_id,
-        agent=agent,
-        agents=AGENTS,
-        audit=audit,
-        position=position + 1,
-        previous_agent=keys[position - 1] if position else None,
-        next_agent=keys[position + 1] if position + 1 < len(keys) else None,
-        error=error,
-        review=review if review is not None else audit["review"],
-    )
-
-
 @app.after_request
-def prevent_audit_caching(response):
-    if request.endpoint in {"agent_page", "export_audit"}:
+def response_headers(response):
+    if request.endpoint != "static":
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -116,76 +177,86 @@ def prevent_audit_caching(response):
 @app.route("/", methods=["GET", "POST"])
 def index():
     if request.method == "GET":
-        return home()
+        return render_home()
 
-    form = {key: request.form.get(key, value) for key, value in DEFAULTS.items()}
+    form = {key: request.form.get(key, "") for key in DEFAULTS}
     upload = request.files.get("dataset")
 
     if upload is None or not upload.filename:
-        return home(form=form, error="Choose a CSV file first."), 400
+        return render_home(form, "Choose a CSV file first."), 400
 
     try:
-        audit = orchestrator.run(upload.read(), form)
+        result = orchestrator.run(upload.read(), form)
+        audit_id = create_audit(result)
     except (ValueError, csv.Error) as exc:
-        return home(form=form, error=str(exc)), 400
+        return render_home(form, str(exc)), 400
 
-    audit_id = save_audit(audit)
     return redirect(
-        url_for("agent_page", audit_id=audit_id, agent="data"), code=303
+        url_for("agent_page", audit_id=audit_id, agent="data"),
+        code=303,
     )
 
 
 @app.get("/audit/<audit_id>/<agent>")
 def agent_page(audit_id, agent):
     if agent not in AGENTS:
-        abort(404)
+        abort(404, description="That agent page does not exist.")
 
-    audit = load_audit(audit_id)
-    if audit is None:
-        return home(error="This audit expired. Upload your CSV to start again."), 404
+    return render_agent(
+        audit_id,
+        agent,
+        get_audit(audit_id),
+        saved=request.args.get("saved") == "1",
+    )
 
-    return show_agent(audit_id, agent, audit)
 
+@app.post("/audit/<audit_id>/review")
+def save_review(audit_id):
+    audit = get_audit(audit_id)
+    status = request.form.get("status", "Pending")
+    notes = request.form.get("notes", "").strip()
 
-@app.post("/audit/<audit_id>/export")
-def export_audit(audit_id):
-    audit = load_audit(audit_id)
-    if audit is None:
-        return home(error="This audit expired. Upload your CSV to start again."), 404
-
-    status = request.form.get("review_status", "Pending")
-    notes = request.form.get("review_notes", "").strip()
-    output = request.form.get("format")
-    review = {"status": status, "notes": notes}
-
-    if status not in {"Pending", "Reviewed", "Needs investigation"}:
-        return show_agent(
-            audit_id, "report", audit, "Choose a valid review status.", review
+    if status not in REVIEW_STATUSES:
+        return render_agent(
+            audit_id, "report", audit, error="Choose a valid review status."
         ), 400
 
     if len(notes) > 2000:
-        return show_agent(
-            audit_id, "report", audit, "Notes must be 2,000 characters or fewer.", review
+        audit["review"] = {"status": status, "notes": notes}
+        return render_agent(
+            audit_id, "report", audit, error="Keep notes under 2,001 characters."
         ), 400
 
-    if output not in {"pdf", "json"}:
-        return show_agent(
-            audit_id, "report", audit, "Choose PDF or JSON.", review
-        ), 400
+    with database() as connection:
+        connection.execute(
+            "UPDATE audits SET review_status = ?, review_notes = ? WHERE id = ?",
+            (status, notes, audit_id),
+        )
 
-    report = orchestrator.report.run(audit, status, notes)
+    return redirect(
+        url_for("agent_page", audit_id=audit_id, agent="report", saved=1),
+        code=303,
+    )
 
-    if output == "pdf":
+
+@app.get("/audit/<audit_id>/download/<kind>")
+def download(audit_id, kind):
+    if kind not in {"pdf", "json"}:
+        abort(404, description="Choose PDF or JSON.")
+
+    audit = get_audit(audit_id)
+
+    if kind == "pdf":
         return send_file(
-            orchestrator.report.pdf(report),
+            orchestrator.report.pdf(audit),
             mimetype="application/pdf",
             as_attachment=True,
             download_name="fairlens-audit.pdf",
         )
 
-    payload = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False)
+    body = json.dumps(audit, indent=2, ensure_ascii=False, allow_nan=False)
     return send_file(
-        io.BytesIO(payload.encode("utf-8")),
+        io.BytesIO(body.encode("utf-8")),
         mimetype="application/json",
         as_attachment=True,
         download_name="fairlens-audit.json",
@@ -196,10 +267,15 @@ def export_audit(audit_id):
 def demo():
     path = Path(app.root_path) / "demo.csv"
     if not path.is_file():
-        return "Run python make_demo.py in the project folder first.", 404
+        abort(404, description="Run python make_demo.py to create the demo CSV.")
     return send_file(path, as_attachment=True, download_name="demo.csv")
 
 
-@app.errorhandler(413)
-def too_large(_error):
-    return home(error="The upload exceeded the 5 MB request limit."), 413
+@app.errorhandler(HTTPException)
+def handle_http_error(error):
+    message = (
+        "The upload exceeded the 5 MB request limit."
+        if error.code == 413
+        else error.description
+    )
+    return render_home(error=message), error.code
