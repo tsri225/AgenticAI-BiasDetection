@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+{% block title %}{{ 'Create account' if mode == 'register' else 'Sign in' }} · FairLens{% endblock %}
+
+{% block content %}
+<div class="auth-layout">
+  <section class="auth-feature entrance">
+    <p class="eyebrow">YOUR FAIRNESS WORKSPACE</p>
+    <h1>See where model decisions differ.</h1>
+    <p>Run a six-agent audit, compare outcomes across groups, and save the findings for review.</p>
+
+    <div class="illustration" aria-hidden="true">
+      <div class="orbit orbit-one"></div>
+      <div class="orbit orbit-two"></div>
+      <div class="illustration-card">
+        <div class="illustration-line"></div>
+        <div class="illustration-bar" style="--pct: 72%; --delay: 80ms"></div>
+        <div class="illustration-bar" style="--pct: 49%; --delay: 180ms"></div>
+        <div class="illustration-bar" style="--pct: 86%; --delay: 280ms"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card auth-card entrance" aria-labelledby="auth-title">
+    <p class="eyebrow">{{ 'GET STARTED' if mode == 'register' else 'WELCOME BACK' }}</p>
+    <h2 id="auth-title">{{ 'Create your account' if mode == 'register' else 'Sign in to FairLens' }}</h2>
+
+    {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+
+    <form method="post">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+      {% if mode == 'register' %}
+      <label for="name">Name</label>
+      <input id="name" name="name" value="{{ name }}" autocomplete="name" maxlength="80" required>
+      {% endif %}
+
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" value="{{ email }}"
+             autocomplete="email" maxlength="254" required>
+
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" maxlength="128"
+             autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}"
+             {% if mode == 'register' %}minlength="12" aria-describedby="password-hint"{% endif %}
+             required>
+
+      {% if mode == 'register' %}
+      <p class="muted" id="password-hint">Use at least 12 characters.</p>
+      {% endif %}
+
+      <button class="button wide" type="submit">
+        {{ 'Create account' if mode == 'register' else 'Sign in' }}
+      </button>
+    </form>
+
+    {% if mode == 'register' %}
+    <p>Already registered? <a href="{{ url_for('login') }}">Sign in</a>.</p>
+    {% else %}
+    <p>New to FairLens? <a href="{{ url_for('register') }}">Create an account</a>.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

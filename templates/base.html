@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}FairLens{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script defer src="{{ url_for('static', filename='dashboard.js') }}"></script>
+</head>
+<body class="direction-{{ direction | default('forward') }}">
+  <header class="topbar">
+    <nav class="shell topnav" aria-label="Main navigation">
+      <a class="brand" href="{{ url_for('index') }}">
+        <span class="brand-mark" aria-hidden="true">F</span> FairLens
+      </a>
+
+      <div class="top-actions">
+        <a href="{{ url_for('demo') }}">Demo CSV</a>
+        {% if g.user %}
+          <span class="account-name">{{ g.user.name }}</span>
+          <form method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+            <button type="submit" class="button subtle">Sign out</button>
+          </form>
+        {% else %}
+          <a class="button subtle" href="{{ url_for('login') }}">Sign in</a>
+        {% endif %}
+      </div>
+    </nav>
+  </header>
+
+  <main class="shell main">
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+      <p class="notice {{ category }}" role="status">{{ message }}</p>
+    {% endfor %}
+
+    {% if standalone_error %}
+      <section class="card">
+        <h1>We couldn’t open that page</h1>
+        <p>{{ standalone_error }}</p>
+        <a class="button" href="{{ url_for('index') }}">Return to FairLens</a>
+      </section>
+    {% endif %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="shell footer">
+    FairLens · A research workspace for binary-classification audits
+  </footer>
+</body>
+</html>
