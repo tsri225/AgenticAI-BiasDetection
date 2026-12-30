@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FairLens | ML Fairness Audit</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <nav class="shell">
+      <a class="brand" href="{{ url_for('index') }}">FairLens</a>
+      <a href="{{ url_for('demo') }}">Download demo CSV</a>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <p class="eyebrow">READ-ONLY AUDIT · TABULAR BINARY CLASSIFICATION</p>
+    <h1>Audit model fairness</h1>
+    <p class="lead">
+      Compare who receives positive predictions and where model errors differ.
+      Review the evidence before deciding what to change.
+    </p>
+
+    <ol class="steps" aria-label="Audit agents">
+      {% for agent in agents %}
+      <li>{{ loop.index }}. {{ agent }}</li>
+      {% endfor %}
+    </ol>
+
+    {% if error %}
+    <p class="alert" role="alert">{{ error }}</p>
+    {% endif %}
+
+    <form class="card" method="post" enctype="multipart/form-data">
+      <h2>Configure an audit</h2>
+      <p>Download the demo CSV and use the prefilled settings to try the dashboard.</p>
+
+      <label>Dataset CSV
+        <input type="file" name="dataset" accept=".csv,text/csv" required>
+      </label>
+
+      <div class="grid">
+        <label>Ground-truth column
+          <input name="target" value="{{ form.target }}" required>
+        </label>
+        <label>Positive label
+          <input name="positive" value="{{ form.positive }}" required>
+        </label>
+        <label>Protected columns, comma-separated
+          <input name="protected" value="{{ form.protected }}" required>
+        </label>
+        <label>Reference values, in the same order
+          <input name="reference" value="{{ form.reference }}" required>
+        </label>
+        <label>Prediction column
+          <input name="prediction" value="{{ form.prediction }}">
+        </label>
+        <label>Positive-class score column
+          <input name="score" value="{{ form.score }}">
+        </label>
+        <label>Baseline model
+          <select name="model">
+            <option value="logistic" {% if form.model == 'logistic' %}selected{% endif %}>
+              Logistic regression
+            </option>
+            <option value="forest" {% if form.model == 'forest' %}selected{% endif %}>
+              Random forest
+            </option>
+          </select>
+        </label>
+        <label>Extra baseline exclusions, comma-separated
+          <input name="exclude" value="{{ form.exclude }}">
+        </label>
+      </div>
+
+      <p class="small">
+        To train a temporary baseline, clear Prediction and Score. List IDs,
+        existing predictions, and any columns that would not be available at
+        prediction time under exclusions.
+      </p>
+      <button name="action" value="audit">Run audit</button>
+    </form>
+
+    {% if result %}
+    <section class="card" aria-labelledby="performance-title">
+      <h2 id="performance-title">Model performance</h2>
+      <p>{{ result.model.mode }} · {{ result.data.rows }} rows</p>
+      <div class="tiles">
+        {% for name, value in result.model.metrics.items() %}
+        <div class="tile">
+          <span>{{ name }}</span>
+          <strong>{{ value | num }}</strong>
+        </div>
+        {% endfor %}
+      </div>
+      {% if result.model.features %}
+      <p class="small">Baseline features: {{ result.model.features | join(', ') }}</p>
+      {% endif %}
+    </section>
+
+    <section class="card" aria-labelledby="fairness-title">
+      <h2 id="fairness-title">Group fairness dashboard</h2>
+      <p>
+        Gaps are group minus reference. A gap of −0.10 means −10 percentage points.
+        N/A means a required denominator or score was unavailable.
+      </p>
+
+      <div class="scroll" tabindex="0" aria-label="Scrollable group metrics table">
+        <table>
+          <thead>
+            <tr>
+              {% for heading in ['Group', 'N', 'Selection (PPR)', 'TPR', 'FPR',
+                                 'DPD', 'EOD', 'FPRD', 'Ratio', 'TP', 'FP', 'FN', 'TN'] %}
+              <th scope="col">{{ heading }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for group in result.groups %}
+            <tr class="{% if group.reference %}reference{% endif %}">
+              <th scope="row">
+                {{ group.name }}{% if group.reference %} (ref){% endif %}
+              </th>
+              <td>{{ group.n }}</td>
+              <td>
+                <meter min="0" max="1" value="{{ group.ppr }}"
+                       aria-label="{{ group.name }} positive prediction rate"></meter>
+                {{ group.ppr | num }}
+              </td>
+              {% for key in ['tpr', 'fpr', 'dpd', 'eod', 'fprd', 'ratio'] %}
+              <td>{{ group[key] | num }}</td>
+              {% endfor %}
+              {% for key in ['tp', 'fp', 'fn', 'tn'] %}
+              <td>{{ group[key] }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <details>
+        <summary>Metric definitions</summary>
+        <ul>
+          <li>PPR: proportion of all group records predicted positive.</li>
+          <li>TPR: proportion of actual positives predicted positive.</li>
+          <li>FPR: proportion of actual negatives predicted positive.</li>
+          <li>DPD, EOD, FPRD: differences from the reference in PPR, TPR, and FPR, respectively.</li>
+          <li>Selection ratio: group PPR divided by reference PPR.</li>
+          <li>TP, FP, FN, TN: true positives, false positives, false negatives, and true negatives.</li>
+        </ul>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>What the agents found</h2>
+      <h3>Explanation Agent</h3>
+      <ul>{% for item in result.explanations %}<li>{{ item }}</li>{% endfor %}</ul>
+      <h3>Recommendation Agent</h3>
+      <ul>{% for item in result.recommendations %}<li>{{ item }}</li>{% endfor %}</ul>
+
+      <details>
+        <summary>Execution trace and data profile</summary>
+        <ol>{% for item in result.trace %}<li>{{ item }}</li>{% endfor %}</ol>
+        <p>{{ result.data.positive_rows }} positive labels; {{ result.data.negative_rows }} negative labels.</p>
+        <p class="hash">CSV SHA-256: {{ result.data.sha256 }}</p>
+        <ul>
+          {% for column, count in result.data.missing_by_column.items() %}
+          <li>{{ column }}: {{ count }} missing</li>
+          {% endfor %}
+        </ul>
+      </details>
+    </section>
+
+    <form class="card" method="post" enctype="multipart/form-data">
+      <h2>Human review and export</h2>
+      <p>
+        Reattach the same CSV to export. The fingerprint is checked and the audit
+        is recomputed. The app does not save the upload or reviewer notes.
+      </p>
+
+      {% for key in ['target', 'positive', 'protected', 'reference', 'prediction',
+                     'score', 'model', 'exclude'] %}
+      <input type="hidden" name="{{ key }}" value="{{ form[key] }}">
+      {% endfor %}
+      <input type="hidden" name="fingerprint" value="{{ result.data.sha256 }}">
+
+      <label>Original CSV
+        <input type="file" name="dataset" accept=".csv,text/csv" required>
+      </label>
+      <label>Review status
+        <select name="review_status">
+          {% for status in ['Pending', 'Reviewed', 'Needs investigation'] %}
+          <option {% if form.review_status == status %}selected{% endif %}>{{ status }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Reviewer notes
+        <textarea name="review_notes" maxlength="2000" rows="4">{{ form.review_notes }}</textarea>
+      </label>
+      <button name="action" value="pdf">Export PDF</button>
+      <button class="secondary" name="action" value="json">Export JSON</button>
+    </form>
+    {% endif %}
+  </main>
+</body>
+</html>

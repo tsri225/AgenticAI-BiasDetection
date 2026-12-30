@@ -1,0 +1,13 @@
+.venv/
+.venv312/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+
+*.csv
+!demo.csv
+fairlens-audit.pdf
+fairlens-audit.json
+Review_Conference_Submit.pdf

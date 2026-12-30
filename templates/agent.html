@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ agents[agent] }} Agent | FairLens</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script defer src="{{ url_for('static', filename='agents.js') }}"></script>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="shell" aria-label="Main navigation">
+      <a class="brand" href="{{ url_for('index') }}">FairLens</a>
+      <a href="{{ url_for('index') }}">New audit</a>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <div class="audit-layout">
+      <aside class="card audit-sidebar">
+        <p class="eyebrow">AUDIT WORKSPACE</p>
+        <p class="small">Viewing page {{ position }} of {{ agents | length }}</p>
+        <nav class="agent-nav" aria-label="Audit agents">
+          {% for key, label in agents.items() %}
+          <a class="agent-link"
+             href="{{ url_for('agent_page', audit_id=audit_id, agent=key) }}"
+             {% if key == agent %}aria-current="page"{% endif %}>
+            <span class="agent-number" aria-hidden="true">{{ loop.index }}</span>
+            {{ label }} Agent
+          </a>
+          {% endfor %}
+        </nav>
+      </aside>
+
+      <article class="card agent-panel" aria-labelledby="agent-title">
+        <p class="eyebrow">AUDIT RESULTS / {{ agents[agent] | upper }}</p>
+        <h1 id="agent-title">{{ agents[agent] }} Agent</h1>
+
+        {% if error %}
+        <p class="alert" role="alert">{{ error }}</p>
+        {% endif %}
+
+        {% if agent == 'data' %}
+          <p>Inspect what the Data Agent validated before evaluating the model.</p>
+          <div class="tiles">
+            <div class="tile"><span>Rows</span><strong>{{ audit.data.rows }}</strong></div>
+            <div class="tile"><span>Columns</span><strong>{{ audit.data.columns }}</strong></div>
+            <div class="tile"><span>Positive labels</span><strong>{{ audit.data.positive_rows }}</strong></div>
+            <div class="tile"><span>Negative labels</span><strong>{{ audit.data.negative_rows }}</strong></div>
+          </div>
+          <p>Protected columns: {{ audit.settings.protected | join(', ') }}</p>
+          <p>Reference group: {{ audit.settings.reference | join(' / ') }}</p>
+          <details>
+            <summary>Missing values and file fingerprint</summary>
+            <ul>
+              {% for column, count in audit.data.missing_by_column.items() %}
+              <li>{{ column }}: {{ count }} missing</li>
+              {% endfor %}
+            </ul>
+            <p class="hash">SHA-256: {{ audit.data.sha256 }}</p>
+          </details>
+
+        {% elif agent == 'model' %}
+          <p>{{ audit.model.mode }}</p>
+          <div class="tiles">
+            {% for label, value in audit.model.metrics.items() %}
+            <div class="tile"><span>{{ label }}</span><strong>{{ value | num }}</strong></div>
+            {% endfor %}
+          </div>
+          {% if audit.model.features %}
+          <details>
+            <summary>Features used by the baseline</summary>
+            <ul>
+              {% for feature in audit.model.features %}
+              <li>{{ feature }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% else %}
+          <p class="small">This audit evaluates predictions supplied in the CSV.</p>
+          {% endif %}
+
+        {% elif agent == 'fairness' %}
+          <p>Compare group outcomes against {{ audit.settings.reference | join(' / ') }}.</p>
+
+          <div data-fairness-chart>
+            <label for="metric">Chart metric</label>
+            <select id="metric">
+              <option value="ppr">Positive prediction rate</option>
+              <option value="tpr">True-positive rate</option>
+              <option value="fpr">False-positive rate</option>
+            </select>
+
+            <div id="metric-chart" class="metric-chart" aria-live="polite">
+              {% for group in audit.groups %}
+              <div class="metric-row">
+                <span>{{ group.name }}{% if group.reference %} (ref){% endif %}</span>
+                <div class="metric-track" aria-hidden="true">
+                  <div class="metric-fill" style="--width: {{ group.ppr * 100 }}%"></div>
+                </div>
+                <span>{{ "%.1f%%" | format(group.ppr * 100) }}</span>
+              </div>
+              {% endfor %}
+            </div>
+
+            <script type="application/json" id="group-data">{{ audit.groups | tojson }}</script>
+          </div>
+
+          <details open>
+            <summary>Group metrics and confusion counts</summary>
+            <p class="small">
+              Gaps are group minus reference. A gap of −0.10 is −10 percentage points.
+              N/A means a required denominator was zero.
+            </p>
+            <div class="scroll" tabindex="0" aria-label="Group metrics table">
+              <table>
+                <thead>
+                  <tr>
+                    {% for label in ['Group', 'N', 'PPR', 'TPR', 'FPR', 'DPD', 'EOD',
+                                     'FPRD', 'Ratio', 'TP', 'FP', 'FN', 'TN'] %}
+                    <th scope="col">{{ label }}</th>
+                    {% endfor %}
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for group in audit.groups %}
+                  <tr{% if group.reference %} class="reference"{% endif %}>
+                    <th scope="row">
+                      {{ group.name }}{% if group.reference %} (ref){% endif %}
+                    </th>
+                    <td>{{ group.n }}</td>
+                    {% for key in ['ppr', 'tpr', 'fpr', 'dpd', 'eod', 'fprd', 'ratio'] %}
+                    <td>{{ group[key] | num }}</td>
+                    {% endfor %}
+                    {% for key in ['tp', 'fp', 'fn', 'tn'] %}
+                    <td>{{ group[key] }}</td>
+                    {% endfor %}
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+
+        {% elif agent == 'explanation' %}
+          <p>See which observed gaps were largest and which comparisons were unavailable.</p>
+          <ul class="finding-list">
+            {% for item in audit.explanations %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+
+        {% elif agent == 'recommendation' %}
+          <p>Use these findings to guide a human review. No mitigation has been applied.</p>
+          <ol class="finding-list">
+            {% for item in audit.recommendations %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ol>
+
+        {% elif agent == 'report' %}
+          <p>Record your review and download the results without uploading the CSV again.</p>
+
+          <form method="post" action="{{ url_for('export_audit', audit_id=audit_id) }}">
+            <label for="review-status">Review status</label>
+            <select id="review-status" name="review_status">
+              {% for status in ['Pending', 'Reviewed', 'Needs investigation'] %}
+              <option value="{{ status }}"{% if status == review.status %} selected{% endif %}>
+                {{ status }}
+              </option>
+              {% endfor %}
+            </select>
+
+            <label for="review-notes">Reviewer notes</label>
+            <textarea id="review-notes" name="review_notes" rows="4"
+                      maxlength="2000">{{ review.notes }}</textarea>
+
+            <p class="small">Review notes are included in the download, not saved to the dashboard.</p>
+            <button type="submit" name="format" value="pdf">Export PDF</button>
+            <button type="submit" class="secondary" name="format" value="json">Export JSON</button>
+          </form>
+
+          <details>
+            <summary>Agent execution trace</summary>
+            <ol>
+              {% for step in audit.trace %}
+              <li>{{ step }}</li>
+              {% endfor %}
+            </ol>
+          </details>
+
+          <details>
+            <summary>Audit limitations</summary>
+            <ul>
+              {% for item in audit.limitations %}
+              <li>{{ item }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+
+        <nav class="agent-pagination" aria-label="Previous and next agent">
+          {% if previous_agent %}
+          <a href="{{ url_for('agent_page', audit_id=audit_id, agent=previous_agent) }}">
+            ← {{ agents[previous_agent] }}
+          </a>
+          {% else %}
+          <a href="{{ url_for('index') }}">← New audit</a>
+          {% endif %}
+
+          {% if next_agent %}
+          <a href="{{ url_for('agent_page', audit_id=audit_id, agent=next_agent) }}">
+            {{ agents[next_agent] }} →
+          </a>
+          {% endif %}
+        </nav>
+      </article>
+    </div>
+  </main>
+</body>
+</html>
